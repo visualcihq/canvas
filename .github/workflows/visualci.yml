@@ -1,0 +1,53 @@
+name: VisualCI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  visual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+      - run: yarn install --immutable --mode=skip-build
+      - name: Download skia binary
+        run: node ./scripts/release-skia-binary.mjs --download --target=
+      # The same build as CI.yaml's x86_64-unknown-linux-gnu job.
+      - name: Build in docker
+        run: |
+          docker run --rm --user 0:0 -v "$PWD:/build" -w /build ghcr.io/brooooooklyn/canvas/ubuntu-builder:jammy \
+            sh -c "rustup install && rustup target add x86_64-unknown-linux-gnu && yarn build --target x86_64-unknown-linux-gnu -- --locked"
+      - name: Download Apple Emoji font
+        uses: robinraju/release-downloader@v1
+        with:
+          repository: 'PoomSmart/EmojiLibrary'
+          tag: '0.15.4'
+          fileName: AppleColorEmoji@2x.ttf
+          token: ${{ secrets.GITHUB_TOKEN }}
+          out-file-path: __test__/fonts/
+      # UPDATE_SNAPSHOT=1 makes every snapshot test write this commit's render
+      # to __test__/snapshots (the shared file, or linux/ for the system text
+      # renderer), so the PNGs there are what this commit draws on Linux.
+      - name: Render the snapshots
+        shell: bash
+        run: |
+          set +e
+          docker run --rm -e UPDATE_SNAPSHOT=1 -v "$PWD:/canvas" -w /canvas node:24-slim node .yarn/releases/yarn-*.cjs test:ci
+          echo "tests exit code $?"
+          sudo chown -R "$(id -u):$(id -g)" __test__
+          mkdir -p visualci-images
+          cp __test__/snapshots/*.png visualci-images/
+          for f in __test__/snapshots/linux/*.png; do cp "$f" "visualci-images/linux--$(basename "$f")"; done
+          ls visualci-images | wc -l
+      - uses: DocSpring/visualci/clients/github-action@v0.2.33
+        with:
+          token: ${{ secrets.VISUALCI_TOKEN }}
+          upload: visualci-images
